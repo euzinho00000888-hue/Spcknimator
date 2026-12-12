@@ -1,0 +1,68 @@
+# Spcknimator
+
+Animação por camadas (sem desenho) em Flutter, para Android.
+
+## Modos
+- **Quadro a quadro**: cada keyframe vale até o próximo, sem interpolação.
+- **Keyframes**: o app interpola posição, escala, rotação e opacidade, com 8 curvas.
+
+## Exportar
+MP4 (modo Keyframes), spritemap Adobe, atlas (PNG + XML Sparrow + JSON),
+sequência de PNGs e frame atual.
+
+## Arquivo .spck
+Guarda o projeto e as imagens num arquivo só. Salve pelo menu do projeto e abra
+pelo botão de arquivo na tela inicial.
+
+## PSD
+Importa as camadas com nome, posição, opacidade, visibilidade e máscara.
+Precisa ser RGB ou cinza, 8 bits. Modos de mesclagem, recortes e efeitos não são
+aplicados, e pastas viram camadas soltas.
+
+O spritemap Adobe não guarda opacidade (só esconde o que está invisível).
+
+## Uso rápido
+1. Importe imagens (cada uma vira uma camada) ou um spritemap (PNG + JSON juntos).
+2. Arraste no palco para mover. Com dois dedos: escala e giro.
+3. Toque na timeline para escolher o frame; segure para o menu do frame.
+
+## Compilar no Termux (GitHub Actions)
+
+```bash
+pkg update && pkg install git gh unzip
+termux-setup-storage
+gh auth login            # GitHub.com > HTTPS > login pelo navegador
+gh auth setup-git
+
+cp ~/storage/downloads/spcknimator.zip ~
+cd ~ && unzip spcknimator.zip && cd spcknimator
+
+git config --global user.name "SeuNome"
+git config --global user.email "voce@exemplo.com"
+git init -b main
+git add .
+git commit -m "Spcknimator 1.0"
+gh repo create spcknimator --private --source=. --push
+```
+
+Acompanhar e baixar o APK:
+
+```bash
+gh run watch              # escolha a execução
+gh run download -n spcknimator-apk -D ~/storage/downloads/spcknimator-apk
+```
+
+Se falhar:
+
+```bash
+gh run view --log-failed
+```
+
+Depois de mudar o código:
+
+```bash
+git add . && git commit -m "mudança" && git push
+```
+
+`ci/debug.keystore` é uma chave de teste (senha `android`). Ela serve para
+instalar atualizações por cima. Não use para publicar na Play Store.
