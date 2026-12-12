@@ -1,8 +1,5 @@
 # Spcknimator
 
-Animação por camadas (sem desenho) em Flutter, para Android.
-
-## Modos
 - **Quadro a quadro**: cada keyframe vale até o próximo, sem interpolação.
 - **Keyframes**: o app interpola posição, escala, rotação e opacidade, com 8 curvas.
 
