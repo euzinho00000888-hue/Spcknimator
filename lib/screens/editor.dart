@@ -11,6 +11,7 @@ import '../models.dart';
 import '../native.dart';
 import '../psd.dart';
 import '../render.dart';
+import '../settings.dart';
 import '../widgets/stage.dart';
 import '../widgets/timeline.dart';
 import 'home.dart' show askText, withBusy;
@@ -30,6 +31,7 @@ class _EditorScreenState extends State<EditorScreen> {
   @override
   void initState() {
     super.initState();
+    c.say = _say;
     c.load().catchError((e) => _say('Erro ao abrir imagens: $e')).whenComplete(() {
       if (mounted) setState(() => _loading = false);
     });
@@ -56,7 +58,8 @@ class _EditorScreenState extends State<EditorScreen> {
       if (!atlas) {
         c.edit(() {
           for (final a in added) {
-            c.addLayer(a.name, asset: a);
+            // Legacy seleciona o desenho importado; Modern não mexe na seleção
+            c.addLayer(a.name, asset: a, select: c.legacy);
           }
         });
       } else {
@@ -80,7 +83,7 @@ class _EditorScreenState extends State<EditorScreen> {
         await c.load();
         c.edit(() {
           c.project.layers.addAll(layers);
-          c.layerId = layers.last.id;
+          if (c.legacy) c.layerId = layers.last.id;
         });
         return layers.length;
       });
@@ -313,6 +316,9 @@ class _EditorScreenState extends State<EditorScreen> {
       if (c.project.interpolate && hasKey) 'ease': 'Curva de movimento (easing)',
       'copy': 'Copiar pose',
       if (c.clipboard != null) 'paste': 'Colar pose',
+      if (!c.legacy) 'copyframe': 'Copiar quadro (todas as camadas)',
+      if (!c.legacy && c.frameClipboard.isNotEmpty)
+        'pasteframe': 'Colar quadro (todas as camadas)',
       'insert': 'Inserir frame depois',
       'dup': 'Duplicar frame (todas as camadas)',
       'delete': 'Apagar frame',
@@ -330,6 +336,11 @@ class _EditorScreenState extends State<EditorScreen> {
         c.clipboard = c.pose?.copy();
       case 'paste':
         c.paste();
+      case 'copyframe':
+        c.copyFrame();
+        _say('Quadro ${c.frame + 1} copiado');
+      case 'pasteframe':
+        c.pasteFrame();
       case 'insert':
         c.insertFrame();
       case 'dup':
@@ -389,6 +400,9 @@ class _EditorScreenState extends State<EditorScreen> {
       'loop': c.loop ? 'Desligar repetição' : 'Ligar repetição',
       'grid': c.grid ? 'Esconder grade' : 'Mostrar grade',
       'snap': c.snap ? 'Desligar encaixe' : 'Ligar encaixe (10 px / 15°)',
+      'legacy': c.legacy
+          ? 'Legacy: ligado (toque para usar o Modern)'
+          : 'Legacy: desligado (toque para ligar o visual original)',
     });
     if (!mounted) return;
     switch (a) {
@@ -419,7 +433,16 @@ class _EditorScreenState extends State<EditorScreen> {
         c.select(c.layerId);
       case 'snap':
         c.snap = !c.snap;
+      case 'legacy':
+        _toggleLegacy();
     }
+  }
+
+  void _toggleLegacy() {
+    final s = AppSettings.instance;
+    s.update(() => s.legacy = !s.legacy);
+    c.onModeChanged();
+    _say(s.legacy ? 'Legacy ligado: editor igual ao original' : 'Legacy desligado: editor Modern');
   }
 
   // ---------- exportar ----------
@@ -508,8 +531,9 @@ class _EditorScreenState extends State<EditorScreen> {
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
-      listenable: c,
+      listenable: Listenable.merge([c, AppSettings.instance]),
       builder: (context, _) {
+        final modern = !c.legacy;
         final landscape = MediaQuery.of(context).orientation == Orientation.landscape;
         return PopScope(
           onPopInvokedWithResult: (didPop, result) {
@@ -539,7 +563,8 @@ class _EditorScreenState extends State<EditorScreen> {
                   child: Column(
                     children: [
                       Expanded(flex: 3, child: Stage(c)),
-                      _toolbar(),
+                      if (modern && c.tool == Tool.eraser) _eraserBar(),
+                      modern ? _modernToolbar() : _toolbar(),
                       Expanded(flex: 2, child: Timeline(c, onKeyMenu: _frameMenu)),
                     ],
                   ),
@@ -547,6 +572,256 @@ class _EditorScreenState extends State<EditorScreen> {
           ),
         );
       },
+    );
+  }
+
+  // ---------- Modern ----------
+
+  Widget _modernToolbar() {
+    final primary = Theme.of(context).colorScheme.primary;
+    Widget item(IconData icon, String label, VoidCallback? onTap, {bool active = false}) =>
+        InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(8),
+          child: Container(
+            width: 60,
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            decoration: BoxDecoration(
+              color: active ? primary.withAlpha(46) : null,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 22, color: active ? primary : null),
+                const SizedBox(height: 2),
+                Text(label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 10, color: active ? primary : null)),
+              ],
+            ),
+          ),
+        );
+    Widget tool(IconData icon, String label, Tool t) =>
+        item(icon, label, () => c.setTool(t), active: c.tool == t);
+    const gap = SizedBox(height: 28, child: VerticalDivider(width: 12));
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+      child: Row(
+        children: [
+          item(Icons.skip_previous, 'Anterior', () => c.seek(c.frame - 1)),
+          item(c.playing ? Icons.pause : Icons.play_arrow, c.playing ? 'Pausar' : 'Tocar',
+              c.togglePlay,
+              active: true),
+          item(Icons.skip_next, 'Próximo', () => c.seek(c.frame + 1)),
+          gap,
+          tool(Icons.touch_app, 'Selecionar', Tool.select),
+          tool(Icons.open_with, 'Mover', Tool.move),
+          tool(Icons.zoom_out_map, 'Escala', Tool.scale),
+          tool(Icons.rotate_right, 'Girar', Tool.rotate),
+          tool(Icons.my_location, 'Pivô', Tool.pivot),
+          tool(Icons.cleaning_services, 'Borracha', Tool.eraser),
+          tool(Icons.pan_tool, 'Mão', Tool.view),
+          gap,
+          item(Icons.layers, 'Camadas', _layersPanel),
+          PopupMenuButton<String>(
+            tooltip: 'Importar',
+            onSelected: (v) {
+              if (v == 'img') _import(false);
+              if (v == 'atlas') _import(true);
+              if (v == 'psd') _importPsd();
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(value: 'img', child: Text('Imagens')),
+              PopupMenuItem(value: 'atlas', child: Text('Spritemap (PNG + JSON)')),
+              PopupMenuItem(value: 'psd', child: Text('PSD')),
+            ],
+            child: item(Icons.add_photo_alternate, 'Importar', null),
+          ),
+          item(Icons.photo_library, 'Biblioteca', _library),
+          item(Icons.settings_input_component, 'Ajustes', _properties),
+          item(Icons.diamond_outlined, c.project.interpolate ? 'Keyframe' : 'Quadro', _frameMenu),
+          item(Icons.animation, 'Cebola', () {
+            c.onion = !c.onion;
+            c.select(c.layerId);
+          }, active: c.onion),
+        ],
+      ),
+    );
+  }
+
+  /// Opções da borracha: tamanho, dureza e força.
+  Widget _eraserBar() {
+    final s = AppSettings.instance;
+    Widget slider(String label, String text, double value, double min, double max,
+            void Function(double) set) =>
+        SizedBox(
+          width: 170,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text('$label: $text', style: const TextStyle(fontSize: 11)),
+              SizedBox(
+                height: 28,
+                child: Slider(
+                  min: min,
+                  max: max,
+                  value: value < min ? min : (value > max ? max : value),
+                  onChanged: (v) => s.update(() => set(v)),
+                ),
+              ),
+            ],
+          ),
+        );
+    final preview = (s.eraserSize / 300 * 36 + 4);
+    return SizedBox(
+      height: 56,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        children: [
+          SizedBox(
+            width: 48,
+            child: Center(
+              child: Container(
+                width: preview,
+                height: preview,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(color: Colors.white70),
+                  color: Colors.white.withAlpha((s.eraserStrength * 90).round()),
+                ),
+              ),
+            ),
+          ),
+          slider('Tamanho', '${s.eraserSize.round()} px', s.eraserSize, 4, 300,
+              (v) => s.eraserSize = v),
+          slider('Dureza', '${(s.eraserHardness * 100).round()}%', s.eraserHardness, 0, 1,
+              (v) => s.eraserHardness = v),
+          slider('Força', '${(s.eraserStrength * 100).round()}%', s.eraserStrength, 0.05, 1,
+              (v) => s.eraserStrength = v),
+        ],
+      ),
+    );
+  }
+
+  Future<void> _layersPanel() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (_) => ListenableBuilder(
+        listenable: c,
+        builder: (context, _) {
+          final layers = c.project.layers;
+          final n = layers.length;
+          return SafeArea(
+            child: SizedBox(
+              height: MediaQuery.of(context).size.height * 0.6,
+              child: Column(
+                children: [
+                  ListTile(
+                    title: Text('Camadas ($n)'),
+                    subtitle: const Text('Em cima = na frente. Arraste o ≡ para reordenar.'),
+                    trailing: FilledButton.icon(
+                      onPressed: () => c.edit(() => c.addLayer('Camada ${n + 1}')),
+                      icon: const Icon(Icons.add),
+                      label: const Text('Nova'),
+                    ),
+                  ),
+                  const Divider(height: 1),
+                  Expanded(
+                    child: n == 0
+                        ? const Center(
+                            child: Text('Nenhuma camada. Importe imagens ou toque em Nova.'))
+                        : ReorderableListView.builder(
+                            buildDefaultDragHandles: false,
+                            itemCount: n,
+                            onReorder: (oldI, newI) {
+                              if (newI > oldI) newI -= 1;
+                              c.reorderLayer(n - 1 - oldI, n - 1 - newI);
+                            },
+                            itemBuilder: (_, i) => _layerTile(layers[n - 1 - i], i),
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _layerTile(Layer l, int index) {
+    final selected = l.id == c.layerId;
+    final pose = l.poseAt(c.frame.toDouble(), c.project.interpolate);
+    final img = c.images[pose?.assetId];
+    final String sub;
+    if (pose == null || pose.assetId == null) {
+      sub = 'sem desenho neste frame';
+    } else {
+      sub = 'X ${pose.x.round()}  Y ${pose.y.round()}';
+    }
+    return Material(
+      key: ValueKey(l.id),
+      color: selected ? Theme.of(context).colorScheme.primary.withAlpha(46) : Colors.transparent,
+      child: ListTile(
+        onTap: () => c.select(l.id),
+        leading: Container(
+          width: 44,
+          height: 44,
+          color: const Color(0xFF3A3A40),
+          child: img == null
+              ? const Icon(Icons.crop_square, size: 18, color: Colors.white38)
+              : RawImage(image: img, fit: BoxFit.contain),
+        ),
+        title: Text(l.parentId == null ? l.name : '↳ ${l.name}',
+            maxLines: 1, overflow: TextOverflow.ellipsis),
+        subtitle: Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis),
+        trailing: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            IconButton(
+              tooltip: l.visible ? 'Esconder' : 'Mostrar',
+              icon: Icon(l.visible ? Icons.visibility : Icons.visibility_off, size: 20),
+              onPressed: () => c.edit(() => l.visible = !l.visible),
+            ),
+            IconButton(
+              tooltip: l.locked ? 'Desbloquear' : 'Bloquear',
+              icon: Icon(l.locked ? Icons.lock : Icons.lock_open, size: 20),
+              onPressed: () => c.edit(() => l.locked = !l.locked),
+            ),
+            PopupMenuButton<String>(
+              onSelected: (a) async {
+                c.select(l.id);
+                if (a == 'rename') {
+                  final t = await askText(context, 'Nome da camada', l.name);
+                  if (t != null && t.isNotEmpty) c.edit(() => l.name = t);
+                } else if (a == 'dup') {
+                  c.duplicateLayer();
+                } else if (a == 'delete') {
+                  c.removeLayer();
+                }
+              },
+              itemBuilder: (_) => const [
+                PopupMenuItem(value: 'rename', child: Text('Renomear')),
+                PopupMenuItem(value: 'dup', child: Text('Duplicar')),
+                PopupMenuItem(value: 'delete', child: Text('Apagar')),
+              ],
+            ),
+            ReorderableDragStartListener(
+              index: index,
+              child: const Padding(
+                padding: EdgeInsets.all(8),
+                child: Icon(Icons.drag_handle),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 

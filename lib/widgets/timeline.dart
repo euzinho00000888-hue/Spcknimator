@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../controller.dart';
 import '../models.dart';
+import '../render.dart';
 
 const _cellW = 22.0;
 const _rowH = 34.0;
@@ -19,13 +20,16 @@ class Timeline extends StatefulWidget {
 
 class _TimelineState extends State<Timeline> {
   final _scroll = ScrollController();
+  final _stripScroll = ScrollController();
   int _lastFrame = -1;
+  double _stripExtent = 60;
 
   EditorController get c => widget.c;
 
   @override
   void dispose() {
     _scroll.dispose();
+    _stripScroll.dispose();
     super.dispose();
   }
 
@@ -39,6 +43,14 @@ class _TimelineState extends State<Timeline> {
       final view = _scroll.position.viewportDimension;
       if (x < _scroll.offset || x + _cellW > _scroll.offset + view) {
         _scroll.jumpTo((x - view / 3).clamp(0.0, _scroll.position.maxScrollExtent));
+      }
+      if (!c.legacy && _stripScroll.hasClients) {
+        final sx = c.frame * _stripExtent;
+        final sv = _stripScroll.position.viewportDimension;
+        if (sx < _stripScroll.offset || sx + _stripExtent > _stripScroll.offset + sv) {
+          _stripScroll
+              .jumpTo((sx - sv / 2).clamp(0.0, _stripScroll.position.maxScrollExtent));
+        }
       }
     });
   }
@@ -56,15 +68,20 @@ class _TimelineState extends State<Timeline> {
     final height = _headH + rows.length * _rowH;
     return Column(
       children: [
-        SizedBox(
-          height: 30,
-          child: Slider(
-            min: 0,
-            max: c.project.length > 1 ? c.project.length - 1.0 : 1,
-            value: c.project.length > 1 ? c.frame.toDouble() : 0,
-            onChanged: (v) => c.seek(v.round()),
-          ),
-        ),
+        if (c.legacy)
+          SizedBox(
+            height: 30,
+            child: Slider(
+              min: 0,
+              max: c.project.length > 1 ? c.project.length - 1.0 : 1,
+              value: c.project.length > 1 ? c.frame.toDouble() : 0,
+              onChanged: (v) => c.seek(v.round()),
+            ),
+          )
+        else ...[
+          _actions(),
+          _strip(),
+        ],
         Expanded(
           child: SingleChildScrollView(
             child: Row(
@@ -107,6 +124,118 @@ class _TimelineState extends State<Timeline> {
     );
   }
 
+  // ---------- Modern: ações e faixa de frames ----------
+
+  Widget _actions() {
+    Widget b(IconData icon, String label, VoidCallback? onTap) => TextButton.icon(
+          onPressed: onTap,
+          icon: Icon(icon, size: 16),
+          label: Text(label, style: const TextStyle(fontSize: 11)),
+          style: TextButton.styleFrom(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            minimumSize: const Size(0, 32),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+        );
+    return SizedBox(
+      height: 34,
+      child: ListView(
+        scrollDirection: Axis.horizontal,
+        children: [
+          b(Icons.add_box_outlined, 'Inserir', () {
+            c.stop();
+            c.insertFrame();
+          }),
+          b(Icons.control_point_duplicate, 'Duplicar', () {
+            c.stop();
+            c.insertFrame(duplicate: true);
+          }),
+          b(Icons.copy, 'Copiar', () {
+            c.stop();
+            c.copyFrame();
+            c.say?.call('Quadro ${c.frame + 1} copiado');
+          }),
+          b(Icons.paste, 'Colar', c.frameClipboard.isEmpty
+              ? null
+              : () {
+                  c.stop();
+                  c.pasteFrame();
+                }),
+          b(Icons.delete_outline, 'Apagar', () {
+            c.stop();
+            c.deleteFrame();
+          }),
+          b(Icons.more_horiz, 'Mais', widget.onKeyMenu),
+        ],
+      ),
+    );
+  }
+
+  /// Miniaturas de todos os frames. Toque para ir, segure para o menu.
+  Widget _strip() {
+    final p = c.project;
+    const cellH = 52.0;
+    final cellW = (cellH * p.width / p.height).clamp(36.0, 92.0);
+    _stripExtent = cellW + 6;
+    final pink = Theme.of(context).colorScheme.primary;
+    return SizedBox(
+      height: cellH + 26,
+      child: ListView.builder(
+        controller: _stripScroll,
+        scrollDirection: Axis.horizontal,
+        itemCount: p.length,
+        itemExtent: _stripExtent,
+        itemBuilder: (_, i) {
+          final selected = i == c.frame;
+          final hasKey = p.layers.any((l) => l.keys.containsKey(i));
+          return GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => c.seek(i),
+            onLongPress: () {
+              c.seek(i);
+              widget.onKeyMenu();
+            },
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 3),
+              child: Column(
+                children: [
+                  Container(
+                    decoration: BoxDecoration(
+                      border: Border.all(
+                          color: selected ? pink : Colors.white24, width: selected ? 2 : 1),
+                    ),
+                    child: SizedBox(
+                      width: cellW,
+                      height: cellH,
+                      child: Stack(
+                        children: [
+                          Positioned.fill(
+                            child: RepaintBoundary(
+                              child: CustomPaint(painter: _ThumbPainter(c, i, c.rev)),
+                            ),
+                          ),
+                          if (hasKey)
+                            const Positioned(
+                              right: 2,
+                              top: 2,
+                              child: Icon(Icons.circle, size: 7, color: Color(0xFFFFD54F)),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  Text('${i + 1}',
+                      style: TextStyle(
+                          fontSize: 10, color: selected ? pink : Colors.white70)),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
   Widget _name(Layer l) {
     final selected = l.id == c.layerId;
     Widget icon(IconData data, VoidCallback onTap) =>
@@ -134,6 +263,27 @@ class _TimelineState extends State<Timeline> {
       ),
     );
   }
+}
+
+class _ThumbPainter extends CustomPainter {
+  final EditorController c;
+  final int frame, rev;
+  _ThumbPainter(this.c, this.frame, this.rev);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final p = c.project;
+    canvas.clipRect(Offset.zero & size);
+    final transparent = (p.bg >>> 24) == 0;
+    canvas.drawRect(Offset.zero & size,
+        Paint()..color = transparent ? const Color(0xFF3A3A40) : Color(p.bg));
+    canvas.scale(size.width / p.width, size.height / p.height);
+    paintFrame(canvas, p, c.images, frame.toDouble());
+  }
+
+  @override
+  bool shouldRepaint(covariant _ThumbPainter old) =>
+      old.rev != rev || old.frame != frame || old.c != c;
 }
 
 class _TimelinePainter extends CustomPainter {

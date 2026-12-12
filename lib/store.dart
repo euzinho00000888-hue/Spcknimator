@@ -92,6 +92,36 @@ class Store {
     return asset;
   }
 
+  /// Grava em PNG a imagem de um asset editado (borracha).
+  static Future<void> writeAssetImage(Project p, Asset a, ui.Image img) async {
+    final data = await img.toByteData(format: ui.ImageByteFormat.png);
+    if (data == null) throw Exception('Não deu para gerar o PNG');
+    final bytes = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
+    await File('${(await dirOf(p.id)).path}/${a.file}').writeAsBytes(bytes, flush: true);
+  }
+
+  /// Tira da lista (e apaga do disco) as imagens criadas por edição que
+  /// nenhuma camada usa mais. Só chame ao sair do editor (sem desfazer).
+  static void pruneDerived(Project p) {
+    final used = <String>{};
+    for (final l in p.layers) {
+      for (final k in l.keys.values) {
+        final id = k.assetId;
+        if (id != null) used.add(id);
+      }
+    }
+    final dead = [for (final a in p.assets) if (a.derived && !used.contains(a.id)) a];
+    if (dead.isEmpty) return;
+    for (final a in dead) {
+      p.assets.remove(a);
+    }
+    dirOf(p.id).then((d) {
+      for (final a in dead) {
+        File('${d.path}/${a.file}').delete().catchError((_) => File(''));
+      }
+    });
+  }
+
   static Future<Map<String, ui.Image>> loadImages(Project p) async {
     final d = await dirOf(p.id);
     final out = <String, ui.Image>{};

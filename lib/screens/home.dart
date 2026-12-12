@@ -4,10 +4,12 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 
 import '../export.dart';
+import '../fla/fla.dart';
 import '../importer.dart';
 import '../models.dart';
 import '../native.dart';
 import '../psd.dart';
+import '../settings.dart';
 import '../store.dart';
 import 'editor.dart';
 
@@ -48,7 +50,7 @@ class _HomeScreenState extends State<HomeScreen> {
     await _open(p);
   }
 
-  /// Abre um .spck salvo antes, ou cria um projeto a partir de um PSD.
+  /// Abre um .spck salvo antes, ou cria um projeto a partir de um PSD ou FLA.
   Future<void> _openFile() async {
     try {
       final picked = await Native.pickFiles('*/*', multiple: false);
@@ -56,9 +58,16 @@ class _HomeScreenState extends State<HomeScreen> {
       final Uint8List bytes = await File(picked.first.path).readAsBytes();
       if (!mounted) return;
       final isPsd = bytes.length > 4 && String.fromCharCodes(bytes.sublist(0, 4)) == '8BPS';
+      if (isOldFla(bytes)) {
+        _say('Este .fla é antigo (CS4 ou anterior). Abra no Animate e salve de novo.');
+        return;
+      }
+      final xfl = isPsd ? null : readXfl(bytes);
       final Project? project;
       if (isPsd) {
         project = await _fromPsd(bytes, picked.first.name);
+      } else if (xfl != null) {
+        project = await _fromFla(xfl, picked.first.name);
       } else {
         project = await withBusy(context, 'Abrindo...', () => Store.restore(bytes));
       }
@@ -66,6 +75,22 @@ class _HomeScreenState extends State<HomeScreen> {
     } catch (e) {
       _say('Não deu para abrir: $e');
     }
+  }
+
+  Future<Project?> _fromFla(Map<String, List<int>> files, String fileName) async {
+    final result =
+        await withBusy(context, 'Lendo o FLA...', () => importFla(files, fileName));
+    if (result.warnings.isNotEmpty && mounted) {
+      await showDialog<void>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('Importado com avisos'),
+          content: SingleChildScrollView(child: Text(result.warnings.join('\n\n'))),
+          actions: [FilledButton(onPressed: () => Navigator.pop(c), child: const Text('OK'))],
+        ),
+      );
+    }
+    return result.project;
   }
 
   Future<Project?> _fromPsd(Uint8List bytes, String fileName) async {
@@ -139,7 +164,11 @@ class _HomeScreenState extends State<HomeScreen> {
         title: const Text('Spcknimator'),
         actions: [
           IconButton(
-              tooltip: 'Abrir .spck ou PSD',
+              tooltip: 'Configurações',
+              onPressed: () => showSettings(context),
+              icon: const Icon(Icons.settings)),
+          IconButton(
+              tooltip: 'Abrir .spck, PSD ou FLA',
               onPressed: _openFile,
               icon: const Icon(Icons.file_open)),
         ],
@@ -204,6 +233,39 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 }
+
+/// Configurações do app. Legacy liga o editor igual ao da versão original.
+Future<void> showSettings(BuildContext context) => showDialog<void>(
+      context: context,
+      builder: (d) => ListenableBuilder(
+        listenable: AppSettings.instance,
+        builder: (_, __) {
+          final s = AppSettings.instance;
+          return AlertDialog(
+            title: const Text('Configurações'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Legacy'),
+                  subtitle: Text(s.legacy
+                      ? 'Ligado: o editor fica igual ao da versão original.'
+                      : 'Desligado: editor Modern (frames, camadas, pivô livre, '
+                          'borracha e coordenadas).'),
+                  value: s.legacy,
+                  onChanged: (v) => s.update(() => s.legacy = v),
+                ),
+              ],
+            ),
+            actions: [
+              FilledButton(onPressed: () => Navigator.pop(d), child: const Text('Fechar')),
+            ],
+          );
+        },
+      ),
+    );
 
 /// Mostra "carregando" e bloqueia a tela enquanto a tarefa roda.
 Future<T> withBusy<T>(BuildContext context, String text, Future<T> Function() task) async {

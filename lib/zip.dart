@@ -72,7 +72,7 @@ Map<String, List<int>> unzip(List<int> raw) {
     final extra = b.getUint16(p + 30, Endian.little);
     final comment = b.getUint16(p + 32, Endian.little);
     final local = b.getUint32(p + 42, Endian.little);
-    final name = utf8.decode(bytes.sublist(p + 46, p + 46 + nameLen));
+    final name = utf8.decode(bytes.sublist(p + 46, p + 46 + nameLen), allowMalformed: true);
     final start = local +
         30 +
         b.getUint16(local + 26, Endian.little) +

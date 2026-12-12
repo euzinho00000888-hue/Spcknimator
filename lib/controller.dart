@@ -1,13 +1,18 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 
 import 'models.dart';
+import 'settings.dart';
 import 'store.dart';
 
-enum Tool { move, scale, rotate, view }
+/// move/scale/rotate/view existiam desde a 1.0. select, pivot e eraser
+/// só aparecem no editor Modern.
+enum Tool { move, scale, rotate, view, select, pivot, eraser }
 
 /// Estado do editor: seleção, frame atual, edição, desfazer e reprodução.
 class EditorController extends ChangeNotifier {
@@ -24,6 +29,18 @@ class EditorController extends ChangeNotifier {
   Tool tool = Tool.move;
   Pose? clipboard;
 
+  /// Copiar/colar quadro inteiro (todas as camadas). Modern.
+  Map<String, Pose> frameClipboard = {};
+
+  /// Muda a cada alteração; as miniaturas dos frames usam para se redesenhar.
+  int rev = 0;
+
+  /// Posição do dedo no palco (coordenadas do projeto). Modern.
+  ui.Offset? cursor;
+
+  /// A tela liga isto a uma mensagem na parte de baixo.
+  void Function(String)? say;
+
   final List<String> _undo = [];
   final List<String> _redo = [];
   Timer? _saveTimer;
@@ -31,7 +48,31 @@ class EditorController extends ChangeNotifier {
   bool _disposed = false;
 
   EditorController(this.project) {
-    if (project.layers.isNotEmpty) layerId = project.layers.last.id;
+    // Legacy abre com a última camada selecionada, como sempre foi.
+    // No Modern nada vem selecionado: você escolhe tocando no desenho.
+    if (legacy && project.layers.isNotEmpty) layerId = project.layers.last.id;
+  }
+
+  bool get legacy => AppSettings.instance.legacy;
+
+  /// Chame depois de ligar/desligar o Legacy com o editor aberto.
+  void onModeChanged() {
+    if (legacy) {
+      if (tool == Tool.select || tool == Tool.pivot || tool == Tool.eraser) tool = Tool.move;
+      cursor = null;
+      if (layerId == null && project.layers.isNotEmpty) layerId = project.layers.last.id;
+    }
+    notifyListeners();
+  }
+
+  void setTool(Tool t) {
+    tool = t;
+    notifyListeners();
+  }
+
+  void setCursor(ui.Offset? o) {
+    cursor = o;
+    notifyListeners();
   }
 
   Layer? get layer => project.layer(layerId);
@@ -47,10 +88,16 @@ class EditorController extends ChangeNotifier {
       }
       return;
     }
+    // imagem editada cujo arquivo ainda está sendo gravado: mantém a da memória
+    for (final a in project.assets) {
+      final mine = images[a.id];
+      if (!loaded.containsKey(a.id) && mine != null) loaded[a.id] = mine.clone();
+    }
     for (final i in images.values) {
       i.dispose();
     }
     images = loaded;
+    rev++;
     notifyListeners();
   }
 
@@ -63,6 +110,7 @@ class EditorController extends ChangeNotifier {
 
   /// Chame DEPOIS de mudar o projeto.
   void changed() {
+    rev++;
     notifyListeners();
     _saveTimer?.cancel();
     _saveTimer = Timer(const Duration(milliseconds: 600), () => Store.save(project));
@@ -83,7 +131,9 @@ class EditorController extends ChangeNotifier {
       if (old.asset(a.id) == null) old.assets.add(a);
     }
     project = old;
-    if (layer == null) layerId = project.layers.isEmpty ? null : project.layers.last.id;
+    if (layer == null && (legacy || layerId != null)) {
+      layerId = project.layers.isEmpty ? null : project.layers.last.id;
+    }
     frame = frame.clamp(0, project.length - 1);
     changed();
   }
@@ -153,13 +203,13 @@ class EditorController extends ChangeNotifier {
     edit(() => fn(keyForEdit()!));
   }
 
-  Layer addLayer(String name, {Asset? asset}) {
+  Layer addLayer(String name, {Asset? asset, bool select = true}) {
     final l = Layer(id: newId(), name: name);
     if (asset != null) {
       l.keys[frame] = Pose(x: project.width / 2, y: project.height / 2, assetId: asset.id);
     }
     project.layers.add(l);
-    layerId = l.id;
+    if (select) layerId = l.id;
     return l;
   }
 
@@ -196,6 +246,16 @@ class EditorController extends ChangeNotifier {
     edit(() {
       project.layers.removeAt(i);
       project.layers.insert(j, l);
+    });
+  }
+
+  /// Troca a ordem pelos índices de project.layers (0 = fundo).
+  void reorderLayer(int from, int to) {
+    final n = project.layers.length;
+    if (from == to || from < 0 || to < 0 || from >= n || to >= n) return;
+    edit(() {
+      final l = project.layers.removeAt(from);
+      project.layers.insert(to, l);
     });
   }
 
@@ -264,6 +324,189 @@ class EditorController extends ChangeNotifier {
     edit(() => l.keys[frame] = c.copy());
   }
 
+  /// No quadro a quadro, para editar só este frame: fixa o frame seguinte
+  /// com a pose que ele tem agora. Chame ANTES de mexer no keyframe daqui.
+  void _isolate(Layer l) {
+    if (project.interpolate || frame + 1 >= project.length) return;
+    if (l.keys.containsKey(frame + 1)) return;
+    final next = l.poseAt(frame + 1.0, false);
+    if (next != null) l.keys[frame + 1] = next.copy();
+  }
+
+  /// Copia o quadro atual: a pose de todas as camadas.
+  void copyFrame() {
+    final out = <String, Pose>{};
+    for (final l in project.layers) {
+      final p = l.poseAt(frame.toDouble(), project.interpolate);
+      if (p != null) out[l.id] = p.copy();
+    }
+    frameClipboard = out;
+    notifyListeners();
+  }
+
+  /// Cola o quadro copiado neste frame (camadas bloqueadas ficam como estão).
+  void pasteFrame() {
+    if (frameClipboard.isEmpty) return;
+    edit(() {
+      for (final e in frameClipboard.entries) {
+        final l = project.layer(e.key);
+        if (l == null || l.locked) continue;
+        _isolate(l);
+        l.keys[frame] = e.value.copy();
+      }
+    });
+  }
+
+  /// Move o pivô da camada sem mudar o visual: cada keyframe é compensado.
+  /// Chame checkpoint() antes e changed() depois.
+  void setPivot(Layer l, double nx, double ny) {
+    final dpx = nx - l.px, dpy = ny - l.py;
+    for (final k in l.keys.values) {
+      final a = project.asset(k.assetId);
+      if (a == null) continue;
+      final m = Mat.pose(k);
+      final dx = dpx * a.width, dy = dpy * a.height;
+      k.x += m.a * dx + m.c * dy;
+      k.y += m.b * dx + m.d * dy;
+    }
+    l.px = nx;
+    l.py = ny;
+  }
+
+  // ---------- borracha ----------
+
+  ui.Image? _eraseBase;
+  Asset? _eraseAsset;
+  ui.Path? _erasePath;
+  Mat? _eraseMat;
+  double _eraseScale = 1;
+  math.Point<double>? _eraseLast;
+
+  bool get erasing => _eraseAsset != null;
+
+  /// Começa a apagar no ponto (coordenadas do palco). A imagem apagada vira
+  /// um asset novo, então outros frames e camadas com a mesma imagem não mudam.
+  bool eraseBegin(ui.Offset stage) {
+    if (erasing) return false;
+    final l = layer;
+    if (l == null) {
+      say?.call('Selecione uma camada para apagar.');
+      return false;
+    }
+    if (l.locked) {
+      say?.call('A camada está bloqueada.');
+      return false;
+    }
+    DrawItem? item;
+    for (final it in project.itemsAt(frame.toDouble())) {
+      if (it.layer.id == l.id) item = it;
+    }
+    final img = item == null ? null : images[item.asset.id];
+    if (item == null || img == null) {
+      say?.call('Esta camada está vazia ou escondida neste frame.');
+      return false;
+    }
+    final start = item.matrix.invert(stage.dx, stage.dy);
+    if (start == null) return false;
+
+    checkpoint();
+    _isolate(l);
+    final id = newId();
+    final asset = Asset(
+      id: id,
+      name: '${item.asset.name} (editado)',
+      file: '$id.img',
+      width: item.asset.width,
+      height: item.asset.height,
+      derived: true,
+    );
+    project.assets.add(asset);
+    keyForEdit()!.assetId = id;
+
+    final det = (item.matrix.a * item.matrix.d - item.matrix.b * item.matrix.c).abs();
+    _eraseScale = det < 1e-12 ? 1 : math.sqrt(det);
+    _eraseBase = img;
+    _eraseAsset = asset;
+    _eraseMat = item.matrix;
+    _eraseLast = start;
+    _erasePath = ui.Path()
+      ..moveTo(start.x, start.y)
+      ..lineTo(start.x + 0.01, start.y);
+    _eraseRender();
+    notifyListeners();
+    return true;
+  }
+
+  void eraseMove(ui.Offset stage) {
+    final m = _eraseMat, path = _erasePath, last = _eraseLast;
+    if (m == null || path == null || last == null) return;
+    final p = m.invert(stage.dx, stage.dy);
+    if (p == null) return;
+    final dx = p.x - last.x, dy = p.y - last.y;
+    if (dx * dx + dy * dy < 1) return;
+    path.lineTo(p.x, p.y);
+    _eraseLast = p;
+    _eraseRender();
+    notifyListeners();
+  }
+
+  /// Refaz a imagem editada: imagem de antes do traço + o traço inteiro.
+  void _eraseRender() {
+    final base = _eraseBase, asset = _eraseAsset, path = _erasePath;
+    if (base == null || asset == null || path == null) return;
+    final s = AppSettings.instance;
+    final radius = (s.eraserSize / 2) / _eraseScale;
+    final strength = math.max(0.05, math.min(1.0, s.eraserStrength));
+    final soft = 1 - math.max(0.0, math.min(1.0, s.eraserHardness));
+
+    final rec = ui.PictureRecorder();
+    final canvas = ui.Canvas(rec);
+    canvas.drawImage(base, ui.Offset.zero, ui.Paint());
+    final paint = ui.Paint()
+      ..style = ui.PaintingStyle.stroke
+      ..strokeCap = ui.StrokeCap.round
+      ..strokeJoin = ui.StrokeJoin.round
+      ..strokeWidth = radius * 2
+      ..isAntiAlias = true
+      ..blendMode = ui.BlendMode.dstOut
+      ..color = ui.Color.fromRGBO(0, 0, 0, strength);
+    if (soft > 0.02) {
+      paint.maskFilter = ui.MaskFilter.blur(ui.BlurStyle.normal, radius * soft * 0.6);
+    }
+    canvas.drawPath(path, paint);
+    final picture = rec.endRecording();
+    final out = picture.toImageSync(asset.width, asset.height);
+    picture.dispose();
+
+    rev++;
+    final old = images[asset.id];
+    images[asset.id] = out;
+    if (old != null) {
+      // só descarta depois que as telas trocarem para a imagem nova
+      SchedulerBinding.instance.addPostFrameCallback((_) => old.dispose());
+      SchedulerBinding.instance.scheduleFrame();
+    }
+  }
+
+  Future<void> eraseEnd() async {
+    final asset = _eraseAsset;
+    if (asset == null) return;
+    _eraseAsset = null;
+    _eraseBase = null;
+    _erasePath = null;
+    _eraseMat = null;
+    _eraseLast = null;
+    final img = images[asset.id];
+    if (img != null) {
+      try {
+        await Store.writeAssetImage(project, asset, img);
+      } catch (e) {
+        say?.call('Falha ao gravar o que foi apagado: $e');
+      }
+    }
+    if (!_disposed) changed();
+  }
+
   void setLength(int n) {
     edit(() {
       project.length = n.clamp(1, 2000);
@@ -280,6 +523,7 @@ class EditorController extends ChangeNotifier {
     _disposed = true;
     stop();
     _saveTimer?.cancel();
+    Store.pruneDerived(project);
     Store.save(project);
     for (final i in images.values) {
       i.dispose();

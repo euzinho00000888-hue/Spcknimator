@@ -97,16 +97,26 @@ class Asset {
   String id, name, file;
   int width, height;
 
+  /// Criada por edição (borracha). Some se nenhuma camada usar.
+  bool derived;
+
   Asset({
     required this.id,
     required this.name,
     required this.file,
     required this.width,
     required this.height,
+    this.derived = false,
   });
 
-  Map<String, dynamic> toJson() =>
-      {'id': id, 'name': name, 'file': file, 'w': width, 'h': height};
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name': name,
+        'file': file,
+        'w': width,
+        'h': height,
+        if (derived) 'd': true,
+      };
 
   factory Asset.fromJson(Map<String, dynamic> j) => Asset(
         id: j['id'] as String,
@@ -114,6 +124,7 @@ class Asset {
         file: j['file'] as String,
         width: j['w'] as int,
         height: j['h'] as int,
+        derived: j['d'] == true,
       );
 }
 
