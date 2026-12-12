@@ -1,5 +1,8 @@
 # Spcknimator
 
+Animação por camadas (sem desenho) em Flutter, para Android.
+
+## Modos
 - **Quadro a quadro**: cada keyframe vale até o próximo, sem interpolação.
 - **Keyframes**: o app interpola posição, escala, rotação e opacidade, com 8 curvas.
 
@@ -17,6 +20,17 @@ Precisa ser RGB ou cinza, 8 bits. Modos de mesclagem, recortes e efeitos não s�
 aplicados, e pastas viram camadas soltas.
 
 O spritemap Adobe não guarda opacidade (só esconde o que está invisível).
+
+## FLA (Adobe Animate)
+Toque no botão de abrir arquivo e escolha o `.fla` (CS5 ou mais novo). Ele vira um
+projeto no modo Keyframes, com camadas, cenas, rótulos, FPS, tamanho e fundo.
+
+- Desenhos vetoriais e símbolos viram imagens (não dá para editar o vetor).
+- Classic Tween simples vira keyframes editáveis; o resto é convertido frame a frame.
+- Aceleração do tween é aproximada pelas curvas do app.
+- Movie clips rodam em laço.
+- Não entram: Motion Tween novo (converta para frame a frame antes), Shape Tween
+  (só os keyframes), máscaras do palco, câmera, sons, filtros e modos de mesclagem.
 
 ## Uso rápido
 1. Importe imagens (cada uma vira uma camada) ou um spritemap (PNG + JSON juntos).
